@@ -11,7 +11,22 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  const state = { user: null, issuer: null, officers: [], firearms: [], permits: [] };
+  let issueMode = 'officer';
+  const state = { user: null, issuer: null, sites: [], officers: [], firearms: [], permits: [], users: [] };
+  const isAdmin = () => !!state.issuer && state.issuer.access_level === 'admin';
+  const hoSite = () => state.sites.find((x) => x.is_head_office);
+  const hoId = () => (hoSite() ? hoSite().id : null);
+  const siteName = (id) => { const x = state.sites.find((y) => y.id === id); return x ? x.name : (id && id === hoId() ? 'Head Office' : 'Head Office'); };
+  function scope() {
+    if (!state.issuer) return 'all';
+    if (!isAdmin()) return state.issuer.site_id;
+    const v = $('scopeSelect').value;
+    return v || 'all';
+  }
+  const inScope = (id) => scope() === 'all' || id === scope();
+  function targetSite() { const sc = scope(); return sc === 'all' ? hoId() : sc; }
+  const siteTag = (id) => (isAdmin() && scope() === 'all' ? `<br><span class="muted">${esc(siteName(id))}</span>` : '');
+  const scopedPermits = () => state.permits.filter((p) => inScope(p.site_id) || inScope(p.dest_site_id));
 
   // ---------------- small UI helpers ----------------
   function toast(msg, kind) {
@@ -91,8 +106,8 @@
     state.user = user;
     $('loginScreen').hidden = true; $('app').hidden = false;
     try {
-      await loadIssuer();
-      await loadAll();
+      const ok = await loadIssuer();
+      if (ok) await loadAll();
     } catch (e) { toast(errText(e), 'err'); }
   }
   async function doLogin(ev) {
@@ -110,11 +125,32 @@
   async function doLogout() { await db.auth.signOut(); showLogin(); }
 
   async function loadIssuer() {
-    const { data, error } = await db.from('issuers').select('*').eq('auth_user_id', state.user.id).maybeSingle();
-    if (error) throw error;
-    state.issuer = data;
-    $('issuerLabel').textContent = data ? data.full_name : state.user.email;
-    if (!data || !data.id_number) profileModal(!data);
+    const get = () => db.from('issuers').select('*').eq('auth_user_id', state.user.id).eq('active', true).maybeSingle();
+    let r = await get();
+    if (r.error) throw r.error;
+    if (!r.data) { await db.rpc('claim_issuer'); r = await get(); }   // first login: link the login to the issuer record by email
+    if (!r.data) {
+      await db.auth.signOut(); showLogin();
+      notice('loginMsg', 'This login has not been set up for the permit register. Please contact the administrator.');
+      return false;
+    }
+    state.issuer = r.data;
+    const sr = await db.from('sites').select('*').order('name');
+    state.sites = sr.data || [];
+    $('issuerLabel').textContent = r.data.full_name;
+    setupRoleUi();
+    if (!r.data.id_number) profileModal(true);
+    return true;
+  }
+  function setupRoleUi() {
+    const admin = isAdmin();
+    $('scopeWrap').hidden = !admin;
+    $('siteBadge').hidden = admin;
+    if (!admin) $('siteBadge').textContent = siteName(state.issuer.site_id);
+    document.querySelectorAll('[data-admin]').forEach((e) => (e.hidden = !admin));
+    $('scopeSelect').innerHTML = '<option value="all">All sites</option>' +
+      state.sites.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    if (!admin && issueMode === 'site') setMode('officer');
   }
 
   function profileModal(isNew) {
@@ -135,9 +171,7 @@
         role: m.querySelector('#pfRole').value.trim(),
       };
       if (!row.full_name) return (m.querySelector('#profMsg').innerHTML = '<div class="notice err">Name is required.</div>');
-      let res;
-      if (state.issuer) res = await db.from('issuers').update(row).eq('id', state.issuer.id).select().single();
-      else res = await db.from('issuers').insert({ ...row, auth_user_id: state.user.id, active: true }).select().single();
+      const res = await db.from('issuers').update(row).eq('id', state.issuer.id).select().single();
       if (res.error) return (m.querySelector('#profMsg').innerHTML = `<div class="notice err">${esc(res.error.message)}</div>`);
       state.issuer = res.data;
       $('issuerLabel').textContent = res.data.full_name;
@@ -147,6 +181,15 @@
 
   // ---------------- data ----------------
   async function loadAll() {
+    const sr = await db.from('sites').select('*').order('name');
+    if (!sr.error) state.sites = sr.data || [];
+    if (isAdmin()) {
+      const keep = $('scopeSelect').value;
+      $('scopeSelect').innerHTML = '<option value="all">All sites</option>' + state.sites.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+      if (keep) $('scopeSelect').value = keep;
+      const ur = await db.from('issuers').select('*').order('full_name');
+      state.users = ur.data || [];
+    }
     const [o, f, p] = await Promise.all([
       db.from('officers').select('*').eq('active', true).order('full_name'),
       db.from('firearms').select('*').order('make'),
@@ -158,32 +201,45 @@
     renderAll();
   }
   function renderAll() {
-    renderStats(); renderIssueSelects(); renderActive(); renderRegister(); renderOfficers(); renderFirearms();
+    renderStats(); renderIssueSelects(); renderActive(); renderRegister(); renderOfficers(); renderFirearms(); renderSites();
   }
 
   // ---------------- renderers ----------------
   function renderStats() {
-    const out = state.permits.filter((p) => p.status === 'active');
-    const expired = out.filter((p) => new Date(p.valid_until) < new Date());
-    const today = state.permits.filter((p) => new Date(p.issued_at).toDateString() === new Date().toDateString());
-    const inStore = state.firearms.filter((f) => f.status === 'in_store').length;
+    const act = scopedPermits().filter((p) => p.status === 'active');
+    const expired = act.filter((p) => new Date(p.valid_until) < new Date());
+    const live = act.filter((p) => new Date(p.valid_until) >= new Date());
+    const out = live.filter((p) => p.issue_type !== 'site').length;
+    const atSites = live.filter((p) => p.issue_type === 'site').length;
+    const inSafe = state.firearms.filter((f) => f.status === 'in_store' && inScope(f.site_id)).length;
     const cards = [
-      ['Firearms out', out.length - expired.length, ''],
+      ['Firearms out', out, ''],
+      ['At client sites', atSites, ''],
       ['Overdue / expired', expired.length, expired.length ? 'bad' : ''],
-      ['Issued today', today.length, ''],
-      ['In the safe', inStore, 'ok'],
+      ['In the safe', inSafe, 'ok'],
     ];
     $('stats').innerHTML = cards.map((c) => `<div class="stat ${c[2]}"><div class="stat-num">${c[1]}</div><div class="stat-label">${c[0]}</div></div>`).join('');
-    $('activeCount').textContent = out.length;
+    $('activeCount').textContent = act.length;
   }
 
+  function destSites() { return state.sites.filter((x) => !x.is_head_office && x.active !== false); }
+  function officerPool() {
+    if (issueMode === 'site') { const d = $('issueDestSite').value; return state.officers.filter((o) => o.site_id === d); }
+    return state.officers.filter((o) => inScope(o.site_id));
+  }
+  function firearmPool() {
+    if (issueMode === 'site') return state.firearms.filter((f) => f.status === 'in_store' && f.site_id === hoId());
+    return state.firearms.filter((f) => f.status === 'in_store' && inScope(f.site_id));
+  }
   function renderIssueSelects() {
-    const so = $('issueOfficer').value, sf = $('issueFirearm').value;
-    $('issueOfficer').innerHTML = '<option value="">Select officer…</option>' +
-      state.officers.map((o) => `<option value="${o.id}">${esc(o.full_name)}</option>`).join('');
-    const avail = state.firearms.filter((f) => f.status === 'in_store');
+    const sd = $('issueDestSite').value, so = $('issueOfficer').value, sf = $('issueFirearm').value;
+    $('issueDestSite').innerHTML = '<option value="">Select site…</option>' + destSites().map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    if (sd) $('issueDestSite').value = sd;
+    const tag = (id) => (isAdmin() && scope() === 'all' && issueMode !== 'site' ? ' · ' + siteName(id) : '');
+    $('issueOfficer').innerHTML = '<option value="">Select ' + (issueMode === 'site' ? 'custodian' : 'officer') + '…</option>' +
+      officerPool().map((o) => `<option value="${o.id}">${esc(o.full_name)}${esc(tag(o.site_id))}</option>`).join('');
     $('issueFirearm').innerHTML = '<option value="">Select firearm…</option>' +
-      avail.map((f) => `<option value="${f.id}">${esc(f.make)} ${esc(f.model)} — ${esc(f.serial_number)}</option>`).join('');
+      firearmPool().map((f) => `<option value="${f.id}">${esc(f.make)} ${esc(f.model)} — ${esc(f.serial_number)}${esc(tag(f.site_id))}</option>`).join('');
     if (so) $('issueOfficer').value = so;
     if (sf) $('issueFirearm').value = sf;
     hints();
@@ -193,33 +249,35 @@
     if (o) {
       const c = compStatus(o);
       $('officerHint').innerHTML = `Competency ${esc(o.competency_number)} · <span class="badge ${c.cls}">${c.txt}</span>`;
+    } else if (issueMode === 'site' && $('issueDestSite').value && !officerPool().length) {
+      $('officerHint').textContent = 'No officers on file at that site yet. Add the custodian under Officers first (select the site at the top).';
     } else $('officerHint').textContent = '';
     const f = state.firearms.find((x) => x.id === $('issueFirearm').value);
     $('firearmHint').textContent = f ? `${f.calibre} · Licence ref: ${f.licence_reference || '—'}` : '';
-    const n = state.firearms.filter((x) => x.status === 'in_store').length;
-    if (!f && !n) $('firearmHint').textContent = 'No firearms are currently in the safe.';
+    if (!f && !firearmPool().length) $('firearmHint').textContent = issueMode === 'site' ? 'No firearms are in the Head Office safe.' : 'No firearms are currently in the safe.';
   }
 
+  function canBookIn(p) { return p.issue_type !== 'site' || isAdmin(); }
   function docketBtn(p) { return `<button class="btn ghost small" data-act="docket" data-id="${p.id}">Docket</button>`; }
 
   function renderActive() {
-    const rows = state.permits.filter((p) => p.status === 'active');
+    const rows = scopedPermits().filter((p) => p.status === 'active');
     $('activeTable').querySelector('tbody').innerHTML = rows.length ? rows.map((p) => {
       const st = pStatus(p);
       return `<tr class="${st === 'expired' ? 'row-bad' : ''}">
-        <td data-label="Officer"><b>${esc(p.officer?.full_name)}</b><br><span class="mono">${esc(p.token)}</span></td>
+        <td data-label="Officer"><b>${esc(p.officer?.full_name)}</b><br><span class="mono">${esc(p.token)}</span>${p.issue_type === 'site' || !isAdmin() || scope() !== 'all' ? '' : `<br><span class="muted">${esc(siteName(p.site_id))}</span>`}</td>
         <td data-label="Firearm">${esc(p.firearm?.make)} ${esc(p.firearm?.model)}<br><span class="mono">${esc(p.firearm?.serial_number)}</span></td>
-        <td data-label="Duty">${esc(p.duty_location || '—')}<br><span class="muted">${p.ammunition_qty ?? 0} rounds</span></td>
+        <td data-label="Duty">${p.issue_type === 'site' ? '<span class="badge site">Site custody</span> ' : ''}${esc(placeOf(p))}<br><span class="muted">${p.ammunition_qty ?? 0} rounds</span></td>
         <td data-label="Valid until">${esc(D.fmtDT(p.valid_until))}</td>
         <td data-label="Status"><span class="badge ${st}">${STATUS_LABEL[st]}</span></td>
-        <td data-label=""><div class="row-actions">${docketBtn(p)}<button class="btn green small" data-act="bookin" data-id="${p.id}">Book in</button></div></td>
+        <td data-label=""><div class="row-actions">${docketBtn(p)}${canBookIn(p) ? `<button class="btn green small" data-act="bookin" data-id="${p.id}">${p.issue_type === 'site' ? 'Return to HO' : 'Book in'}</button>` : ''}</div></td>
       </tr>`;
     }).join('') : '<tr><td colspan="6" class="empty">No firearms are currently booked out.</td></tr>';
   }
 
   function filteredRegister() {
     const q = $('regSearch').value.trim().toLowerCase(), s = $('regStatus').value;
-    return state.permits.filter((p) => {
+    return scopedPermits().filter((p) => {
       if (s && pStatus(p) !== s) return false;
       if (!q) return true;
       return [p.token, p.officer?.full_name, p.firearm?.make, p.firearm?.model, p.firearm?.serial_number, p.duty_location]
@@ -231,7 +289,7 @@
     $('registerTable').querySelector('tbody').innerHTML = rows.length ? rows.map((p) => {
       const st = pStatus(p);
       return `<tr class="${st === 'expired' ? 'row-bad' : ''}">
-        <td data-label="Permit"><span class="mono">${esc(p.token)}</span></td>
+        <td data-label="Permit"><span class="mono">${esc(p.token)}</span>${p.issue_type === 'site' ? '<br><span class="badge site">Site custody</span>' : ''}${isAdmin() && scope() === 'all' ? `<br><span class="muted">${esc(siteName(p.site_id))}</span>` : ''}</td>
         <td data-label="Officer">${esc(p.officer?.full_name)}</td>
         <td data-label="Firearm">${esc(p.firearm?.make)} ${esc(p.firearm?.model)}<br><span class="mono">${esc(p.firearm?.serial_number)}</span></td>
         <td data-label="Issued">${esc(D.fmtDT(p.issued_at))}</td>
@@ -244,10 +302,11 @@
   }
 
   function renderOfficers() {
-    $('officersTable').querySelector('tbody').innerHTML = state.officers.length ? state.officers.map((o) => {
+    const offs = state.officers.filter((o) => inScope(o.site_id));
+    $('officersTable').querySelector('tbody').innerHTML = offs.length ? offs.map((o) => {
       const c = compStatus(o);
       return `<tr>
-        <td data-label="Name"><b>${esc(o.full_name)}</b></td>
+        <td data-label="Name"><b>${esc(o.full_name)}</b>${siteTag(o.site_id)}</td>
         <td data-label="ID number" class="mono">${esc(o.id_number)}</td>
         <td data-label="Competency no." class="mono">${esc(o.competency_number)}</td>
         <td data-label="Expiry">${esc(D.fmtD(o.competency_expiry))}<br><span class="badge ${c.cls}">${c.txt}</span></td>
@@ -257,23 +316,29 @@
   }
   function renderFirearms() {
     const L = { in_store: 'In the safe', issued: 'Issued', maintenance: 'Maintenance', decommissioned: 'Decommissioned' };
-    $('firearmsTable').querySelector('tbody').innerHTML = state.firearms.length ? state.firearms.map((f) => `<tr>
-      <td data-label="Make / model"><b>${esc(f.make)} ${esc(f.model)}</b></td>
+    const frs = state.firearms.filter((f) => inScope(f.site_id));
+    $('firearmsTable').querySelector('tbody').innerHTML = frs.length ? frs.map((f) => `<tr>
+      <td data-label="Make / model"><b>${esc(f.make)} ${esc(f.model)}</b>${siteTag(f.site_id)}</td>
       <td data-label="Calibre">${esc(f.calibre)}</td>
       <td data-label="Serial" class="mono">${esc(f.serial_number)}</td>
       <td data-label="Licence ref.">${esc(f.licence_reference || '—')}</td>
-      <td data-label="Status"><span class="badge ${f.status}">${L[f.status] || esc(f.status)}</span></td></tr>`).join('')
-      : '<tr><td colspan="5" class="empty">No firearms added yet.</td></tr>';
+      <td data-label="Status"><span class="badge ${f.status}">${L[f.status] || esc(f.status)}</span></td>
+      <td data-label=""><div class="row-actions"><button class="btn ghost small" data-act="editfirearm" data-id="${f.id}">Edit</button></div></td></tr>`).join('')
+      : '<tr><td colspan="6" class="empty">No firearms added yet.</td></tr>';
   }
 
   // ---------------- issue permit ----------------
   async function issuePermit(ev) {
     ev.preventDefault();
     notice('issueMsg', '');
+    const site = issueMode === 'site';
     const o = state.officers.find((x) => x.id === $('issueOfficer').value);
     const f = state.firearms.find((x) => x.id === $('issueFirearm').value);
-    if (!o || !f) return notice('issueMsg', 'Select an officer and a firearm.');
-    if (!state.issuer) return profileModal(true);
+    const dest = site ? state.sites.find((x) => x.id === $('issueDestSite').value) : null;
+    if (site && !dest) return notice('issueMsg', 'Select the site the firearm is going to.');
+    if (!o || !f) return notice('issueMsg', 'Select ' + (site ? 'a custodian' : 'an officer') + ' and a firearm.');
+    if (!state.issuer) return;
+    if (site && !isAdmin()) return notice('issueMsg', 'Only an administrator can book a firearm out to a site.');
     if (compStatus(o).block) return notice('issueMsg', `${esc(o.full_name)}'s firearm competency certificate has expired. A permit cannot be issued.`);
     const until = new Date($('issueValidUntil').value);
     if (isNaN(until) || until <= new Date()) return notice('issueMsg', 'Valid-until must be in the future.');
@@ -281,38 +346,59 @@
 
     const btn = $('issueBtn'); busy(btn, true, 'Issuing…');
     // re-check the firearm is still in the safe
-    const chk = await db.from('firearms').select('status').eq('id', f.id).single();
+    const chk = await db.from('firearms').select('status,site_id').eq('id', f.id).single();
     if (chk.error || chk.data.status !== 'in_store') {
       busy(btn, false); await loadAll();
       return notice('issueMsg', 'That firearm is no longer in the safe. The list has been refreshed.');
     }
     const row = {
       token: genToken(), officer_id: o.id, firearm_id: f.id, issuer_id: state.issuer.id,
-      ammunition_qty: ammo, duty_location: $('issueLocation').value.trim() || null,
+      site_id: f.site_id, ammunition_qty: ammo,
+      duty_location: site ? dest.name : ($('issueLocation').value.trim() || null),
+      issue_type: issueMode, site_name: site ? dest.name : null,
+      site_address: site ? (dest.address || null) : null, dest_site_id: site ? dest.id : null,
       purpose: $('issuePurpose').value.trim() || null,
       valid_until: until.toISOString(), status: 'active', whatsapp_sent: false,
     };
     const ins = await db.from('permits').insert(row).select('*, officer:officers(*), firearm:firearms(*), issuer:issuers(*)').single();
     if (ins.error) { busy(btn, false); return notice('issueMsg', esc(errText(ins.error))); }
-    const up = await db.from('firearms').update({ status: 'issued' }).eq('id', f.id);
+    // officer permit: firearm goes out. Site permit: firearm moves to the site's own register/safe.
+    const up = await db.from('firearms').update(site ? { site_id: dest.id, status: 'in_store' } : { status: 'issued' }).eq('id', f.id);
     busy(btn, false);
-    if (up.error) toast('Permit saved, but firearm status failed to update: ' + errText(up.error), 'err');
-    $('issueForm').reset(); setValid(12);
+    if (up.error) toast('Permit saved, but the firearm record failed to update: ' + errText(up.error), 'err');
+    $('issueForm').reset(); setMode(isAdmin() ? issueMode : 'officer');
     await loadAll();
     docketModal(ins.data, true);
   }
+  function setMode(m) {
+    issueMode = m;
+    const site = m === 'site';
+    document.querySelectorAll('#issueMode .chip').forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
+    $('locField').hidden = site;
+    $('destField').hidden = !site;
+    $('officerLabel').textContent = site ? 'Responsible person at site (custodian)' : 'Officer';
+    $('modeHint').textContent = site
+      ? 'The firearm moves to the site\'s own register and stays there until the site closes or the contract ends. The site manager then issues it to site officers.'
+      : 'The firearm is carried by the named officer.';
+    $('validLabel').textContent = site ? 'Contract end date (valid until)' : 'Valid until';
+    document.querySelectorAll('.chip[data-for]').forEach((c) => (c.hidden = c.dataset.for !== m));
+    setValid(site ? 8760 : 12);
+    renderIssueSelects();
+  }
+  function placeOf(p) { return p.issue_type === 'site' ? (p.site_name || 'Site') : (p.duty_location || '—'); }
   function setValid(h) { $('issueValidUntil').value = localInput(new Date(Date.now() + h * 36e5)); }
 
   // ---------------- docket / WhatsApp ----------------
   function docketData(p) {
     return {
       token: p.token, verifyUrl: verifyUrl(p.token), ammo: p.ammunition_qty, location: p.duty_location,
+      issue_type: p.issue_type, site_name: p.site_name, site_address: p.site_address,
       purpose: p.purpose, issued_at: p.issued_at, valid_until: p.valid_until,
       officer: p.officer, firearm: p.firearm, issuer: p.issuer,
     };
   }
   function waText(p) {
-    return `*IMPI Protection Agency (Pty) Ltd*\nFirearm issue permit *${p.token}*\n\nOfficer: ${p.officer.full_name}\nFirearm: ${p.firearm.make} ${p.firearm.model} (${p.firearm.serial_number})\nValid until: ${D.fmtDT(p.valid_until)}\n\nThe PDF permit is attached. Carry it, your competency certificate and your ID at all times.\nVerify live: ${verifyUrl(p.token)}`;
+    return `*IMPI Protection Agency (Pty) Ltd*\nFirearm issue permit *${p.token}*\n\n${p.issue_type === 'site' ? 'Site: ' + (p.site_name || '') + '\nCustodian: ' : 'Officer: '}${p.officer.full_name}\nFirearm: ${p.firearm.make} ${p.firearm.model} (${p.firearm.serial_number})\nValid until: ${D.fmtDT(p.valid_until)}\n\nThe PDF permit is attached. ${p.issue_type === 'site' ? 'Keep it at the site with the firearm register, and carry your competency certificate and ID.' : 'Carry it, your competency certificate and your ID at all times.'}\nVerify live: ${verifyUrl(p.token)}`;
   }
   function download(blob, name) {
     const a = document.createElement('a');
@@ -379,8 +465,9 @@
 
   // ---------------- book in ----------------
   function bookInModal(p) {
+    const sitePermit = p.issue_type === 'site';
     const m = modal(`
-      <h3>Book firearm in</h3>
+      <h3>${sitePermit ? 'Return firearm to Head Office' : 'Book firearm in'}</h3>
       <p class="muted-p"><b>${esc(p.officer.full_name)}</b> · ${esc(p.firearm.make)} ${esc(p.firearm.model)} (${esc(p.firearm.serial_number)})<br>
       Issued with <b>${p.ammunition_qty ?? 0}</b> rounds · Permit <span class="mono">${esc(p.token)}</span></p>
       <div id="biMsg"></div>
@@ -392,12 +479,19 @@
       const back = parseInt(m.querySelector('#biAmmo').value, 10);
       if (isNaN(back) || back < 0) return (m.querySelector('#biMsg').innerHTML = '<div class="notice err">Enter the rounds returned.</div>');
       busy(e.target, true, 'Saving…');
+      if (sitePermit) {
+        const fc = await db.from('firearms').select('status,site_id').eq('id', p.firearm_id).single();
+        if (fc.error || fc.data.status !== 'in_store' || fc.data.site_id !== p.dest_site_id) {
+          busy(e.target, false);
+          return (m.querySelector('#biMsg').innerHTML = '<div class="notice err">This firearm is currently issued out at the site. Ask the site manager to book it in at the site first, then return it to Head Office.</div>');
+        }
+      }
       const r1 = await db.from('permits').update({
         status: 'returned', returned_at: new Date().toISOString(),
         return_ammunition_qty: back, return_notes: m.querySelector('#biNotes').value.trim() || null,
       }).eq('id', p.id);
       if (r1.error) { busy(e.target, false); return (m.querySelector('#biMsg').innerHTML = `<div class="notice err">${esc(errText(r1.error))}</div>`); }
-      await db.from('firearms').update({ status: 'in_store' }).eq('id', p.firearm_id);
+      await db.from('firearms').update(sitePermit ? { site_id: p.site_id, status: 'in_store' } : { status: 'in_store' }).eq('id', p.firearm_id);
       closeModal(); await loadAll();
       toast(back < (p.ammunition_qty ?? 0) ? `Booked in — ${(p.ammunition_qty ?? 0) - back} round(s) unaccounted for` : 'Booked in', back < (p.ammunition_qty ?? 0) ? 'err' : 'ok');
     };
@@ -411,7 +505,7 @@
     const row = {
       full_name: $('offName').value.trim(), id_number: $('offId').value.trim(),
       psira_number: $('offPsira').value.trim() || null, competency_number: $('offCompNo').value.trim(),
-      competency_expiry: $('offCompExp').value || null, phone_number: phone, active: true,
+      competency_expiry: $('offCompExp').value || null, phone_number: phone, active: true, site_id: targetSite(),
     };
     const { error } = await db.from('officers').insert(row);
     if (error) return notice('officerMsg', esc(errText(error)));
@@ -421,22 +515,112 @@
     ev.preventDefault(); notice('firearmMsg', '');
     const row = {
       make: $('fMake').value.trim(), model: $('fModel').value.trim(), calibre: $('fCalibre').value.trim(),
-      serial_number: $('fSerial').value.trim(), licence_reference: $('fLicenceRef').value.trim() || null, status: 'in_store',
+      serial_number: $('fSerial').value.trim(), licence_reference: $('fLicenceRef').value.trim() || null, status: 'in_store', site_id: targetSite(),
     };
     const { error } = await db.from('firearms').insert(row);
     if (error) return notice('firearmMsg', /duplicate|unique/i.test(error.message) ? 'A firearm with that serial number already exists.' : esc(errText(error)));
     $('firearmForm').reset(); toast('Firearm added', 'ok'); await loadAll();
   }
 
+  // ---------------- sites & users (administrator) ----------------
+  function renderSites() {
+    if (!isAdmin()) return;
+    $('mgrSite').innerHTML = state.sites.filter((x) => x.active !== false).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    const cnt = (id) => state.firearms.filter((f) => f.site_id === id).length;
+    $('sitesTable').querySelector('tbody').innerHTML = state.sites.map((x) => `<tr>
+      <td data-label="Site"><b>${esc(x.name)}</b>${x.is_head_office ? ' <span class="badge ok">Main site</span>' : ''}</td>
+      <td data-label="Address">${esc(x.address || '—')}</td>
+      <td data-label="Firearms held">${cnt(x.id)}</td><td data-label=""></td></tr>`).join('');
+    const siteOf = (id) => (id ? siteName(id) : 'All sites');
+    $('usersTable').querySelector('tbody').innerHTML = state.users.map((u) => `<tr>
+      <td data-label="Name"><b>${esc(u.full_name)}</b></td>
+      <td data-label="Email">${esc(u.email || '—')}</td>
+      <td data-label="Access">${u.active === false ? '<span class="badge revoked">Access removed</span>' : u.access_level === 'admin' ? '<span class="badge ok">Administrator</span>' : '<span class="badge site">Issuer</span>'}</td>
+      <td data-label="Site">${esc(siteOf(u.site_id))}</td>
+      <td data-label="Logged in">${u.auth_user_id ? 'Yes' : '<span class="muted">Not yet</span>'}</td>
+      <td data-label="">${u.id === state.issuer.id ? '' : `<div class="row-actions"><button class="btn ghost small" data-act="userToggle" data-id="${u.id}">${u.active === false ? 'Restore access' : 'Remove access'}</button></div>`}</td></tr>`).join('');
+  }
+  async function addSite(ev) {
+    ev.preventDefault(); notice('siteMsg', '');
+    const name = $('siteNameIn').value.trim();
+    if (!name) return;
+    const { error } = await db.from('sites').insert({ name, address: $('siteAddrIn').value.trim() || null, is_head_office: false, active: true });
+    if (error) return notice('siteMsg', /duplicate|unique/i.test(error.message) ? 'A site with that name already exists.' : esc(errText(error)));
+    $('siteForm').reset(); toast('Site added', 'ok'); await loadAll();
+  }
+  async function addManager(ev) {
+    ev.preventDefault(); notice('mgrMsg', '');
+    const email = $('mgrEmail').value.trim().toLowerCase();
+    const admin = $('mgrAccess').value === 'admin';
+    if (!admin && !$('mgrSite').value) return notice('mgrMsg', 'Choose a site.');
+    if (state.users.some((u) => (u.email || '').toLowerCase() === email)) return notice('mgrMsg', 'A user with that email already exists. Use "Restore access" in the list below if they were removed.');
+    const { error } = await db.from('issuers').insert({
+      full_name: $('mgrName').value.trim(), email, role: admin ? 'Administrator' : 'Authorised Issuer',
+      access_level: admin ? 'admin' : 'site_manager', site_id: admin ? null : $('mgrSite').value, active: true,
+    });
+    if (error) return notice('mgrMsg', esc(errText(error)));
+    $('mgrForm').reset();
+    notice('mgrMsg', `Saved. <b>Last step:</b> create their login in Supabase &rarr; Authentication &rarr; Users &rarr; Add user &rarr; Create new user. Use <b>${esc(email)}</b>, set a password, and tick <b>Auto Confirm User</b>. Give them the password; they can log in straight away.`, 'ok');
+    await loadAll();
+  }
+
+  async function toggleUser(id) {
+    const u = state.users.find((x) => x.id === id);
+    if (!u || u.id === state.issuer.id) return;
+    const next = u.active === false;
+    if (!next && !confirm(`Remove ${u.full_name}'s access? They will no longer be able to log in to the permit register.`)) return;
+    const { error } = await db.from('issuers').update({ active: next }).eq('id', id);
+    if (error) return toast(errText(error), 'err');
+    toast(next ? 'Access restored' : 'Access removed', 'ok'); await loadAll();
+  }
+
+  // ---------------- edit a firearm ----------------
+  function editFirearmModal(f) {
+    if (!f) return;
+    const locked = f.status === 'issued';
+    const opts = [['in_store', 'In the safe'], ['maintenance', 'Maintenance'], ['decommissioned', 'Decommissioned']]
+      .map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('');
+    const m = modal(`
+      <h3>Edit firearm</h3>
+      <p class="muted-p">Correct a mistake in the firearm details. Permits that have already been issued will show the corrected details when you open their docket again, but a PDF that was already sent stays as it was.</p>
+      <div id="efMsg"></div>
+      <div class="grid2">
+        <div class="field"><label>Make</label><input id="efMake" value="${esc(f.make)}"></div>
+        <div class="field"><label>Model</label><input id="efModel" value="${esc(f.model)}"></div>
+        <div class="field"><label>Calibre</label><input id="efCalibre" value="${esc(f.calibre)}"></div>
+        <div class="field"><label>Serial number</label><input id="efSerial" value="${esc(f.serial_number)}"></div>
+        <div class="field full"><label>Licence reference</label><input id="efLic" value="${esc(f.licence_reference || '')}"></div>
+        <div class="field full"><label>Status</label>
+          ${locked ? '<input value="Issued — book it in before changing its status" disabled>' : `<select id="efStatus">${opts}</select>`}
+        </div>
+      </div>
+      <div class="btn-row"><button class="btn" id="efSave">Save changes</button><button class="btn ghost" id="efCancel">Cancel</button></div>`);
+    m.querySelector('#efCancel').onclick = closeModal;
+    m.querySelector('#efSave').onclick = async (e) => {
+      const row = {
+        make: m.querySelector('#efMake').value.trim(), model: m.querySelector('#efModel').value.trim(),
+        calibre: m.querySelector('#efCalibre').value.trim(), serial_number: m.querySelector('#efSerial').value.trim(),
+        licence_reference: m.querySelector('#efLic').value.trim() || null,
+      };
+      if (!locked) row.status = m.querySelector('#efStatus').value;
+      if (!row.make || !row.model || !row.calibre || !row.serial_number) return (m.querySelector('#efMsg').innerHTML = '<div class="notice err">Make, model, calibre and serial number are required.</div>');
+      busy(e.target, true, 'Saving…');
+      const { error } = await db.from('firearms').update(row).eq('id', f.id);
+      busy(e.target, false);
+      if (error) return (m.querySelector('#efMsg').innerHTML = `<div class="notice err">${/duplicate|unique/i.test(error.message) ? 'Another firearm already has that serial number.' : esc(errText(error))}</div>`);
+      closeModal(); toast('Firearm updated', 'ok'); await loadAll();
+    };
+  }
+
   // ---------------- CSV ----------------
   function exportCsv() {
     const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-    const head = ['Permit', 'Officer', 'ID number', 'Competency no.', 'Firearm', 'Calibre', 'Serial', 'Rounds issued', 'Duty location', 'Purpose', 'Issued by', 'Issued', 'Valid until', 'Returned', 'Rounds returned', 'Return notes', 'Status'];
+    const head = ['Register', 'Permit', 'Officer', 'ID number', 'Competency no.', 'Firearm', 'Calibre', 'Serial', 'Rounds issued', 'Duty location', 'Purpose', 'Issued by', 'Issued', 'Valid until', 'Returned', 'Rounds returned', 'Return notes', 'Status'];
     const lines = [head.map(q).join(',')];
     filteredRegister().forEach((p) => lines.push([
-      p.token, p.officer?.full_name, p.officer?.id_number, p.officer?.competency_number,
+      siteName(p.site_id), p.token, p.officer?.full_name, p.officer?.id_number, p.officer?.competency_number,
       `${p.firearm?.make || ''} ${p.firearm?.model || ''}`.trim(), p.firearm?.calibre, p.firearm?.serial_number,
-      p.ammunition_qty, p.duty_location, p.purpose, p.issuer?.full_name,
+      p.ammunition_qty, p.issue_type === 'site' ? 'SITE: ' + (p.site_name || '') + (p.site_address ? ' — ' + p.site_address : '') : p.duty_location, p.purpose, p.issuer?.full_name,
       D.fmtDT(p.issued_at), D.fmtDT(p.valid_until), p.returned_at ? D.fmtDT(p.returned_at) : '',
       p.return_ammunition_qty ?? '', p.return_notes, STATUS_LABEL[pStatus(p)] || pStatus(p),
     ].map(q).join(',')));
@@ -458,7 +642,13 @@
     $('issueOfficer').addEventListener('change', hints);
     $('issueFirearm').addEventListener('change', hints);
     document.querySelectorAll('.chip[data-hours]').forEach((c) => c.addEventListener('click', () => setValid(+c.dataset.hours)));
-    setValid(12);
+    document.querySelectorAll('#issueMode .chip').forEach((c) => c.addEventListener('click', () => setMode(c.dataset.mode)));
+    setMode('officer');
+    $('issueDestSite').addEventListener('change', renderIssueSelects);
+    $('scopeSelect').addEventListener('change', renderAll);
+    $('siteForm').addEventListener('submit', addSite);
+    $('mgrForm').addEventListener('submit', addManager);
+    $('mgrAccess').addEventListener('change', () => ($('mgrSiteField').hidden = $('mgrAccess').value === 'admin'));
     $('officerForm').addEventListener('submit', addOfficer);
     $('firearmForm').addEventListener('submit', addFirearm);
     $('csvBtn').addEventListener('click', exportCsv);
@@ -467,6 +657,8 @@
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]');
       if (!b) return;
+      if (b.dataset.act === 'editfirearm') return editFirearmModal(state.firearms.find((x) => x.id === b.dataset.id));
+      if (b.dataset.act === 'userToggle') return toggleUser(b.dataset.id);
       const p = state.permits.find((x) => x.id === b.dataset.id);
       if (!p) return;
       if (b.dataset.act === 'bookin') bookInModal(p);
