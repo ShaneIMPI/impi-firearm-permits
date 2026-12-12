@@ -311,7 +311,7 @@
         <td data-label="Competency no." class="mono">${esc(o.competency_number)}</td>
         <td data-label="Expiry">${esc(D.fmtD(o.competency_expiry))}<br><span class="badge ${c.cls}">${c.txt}</span></td>
         <td data-label="WhatsApp">${esc(D.phoneDisplay(o.phone_number))}</td>
-        <td data-label=""></td></tr>`;
+        <td data-label=""><div class="row-actions"><button class="btn ghost small" data-act="editofficer" data-id="${o.id}">Edit</button></div></td></tr>`;
     }).join('') : '<tr><td colspan="6" class="empty">No officers added yet.</td></tr>';
   }
   function renderFirearms() {
@@ -574,6 +574,45 @@
     toast(next ? 'Access restored' : 'Access removed', 'ok'); await loadAll();
   }
 
+  const siteOpts = (cur) => state.sites.filter((x) => x.active !== false || x.id === cur)
+    .map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+
+  function editOfficerModal(o) {
+    if (!o) return;
+    const m = modal(`
+      <h3>Edit officer</h3>
+      <p class="muted-p">Correct the officer's details${isAdmin() ? ' or move them to another site' : ''}. Permits already issued keep the site they were issued at.</p>
+      <div id="eoMsg"></div>
+      <div class="grid2">
+        <div class="field"><label>Full name</label><input id="eoName" value="${esc(o.full_name)}"></div>
+        <div class="field"><label>ID number</label><input id="eoId" inputmode="numeric" value="${esc(o.id_number)}"></div>
+        <div class="field"><label>PSIRA number</label><input id="eoPsira" value="${esc(o.psira_number || '')}"></div>
+        <div class="field"><label>Competency no.</label><input id="eoComp" value="${esc(o.competency_number)}"></div>
+        <div class="field"><label>Competency expiry</label><input type="date" id="eoExp" value="${esc(o.competency_expiry || '')}"></div>
+        <div class="field"><label>WhatsApp number</label><input type="tel" id="eoPhone" value="${esc(o.phone_number || '')}"></div>
+        ${isAdmin() ? `<div class="field full"><label>Site</label><select id="eoSite">${siteOpts(o.site_id)}</select></div>` : ''}
+      </div>
+      <div class="btn-row"><button class="btn" id="eoSave">Save changes</button><button class="btn ghost" id="eoCancel">Cancel</button></div>`);
+    m.querySelector('#eoCancel').onclick = closeModal;
+    m.querySelector('#eoSave').onclick = async (e) => {
+      const phone = normPhone(m.querySelector('#eoPhone').value);
+      const row = {
+        full_name: m.querySelector('#eoName').value.trim(), id_number: m.querySelector('#eoId').value.trim(),
+        psira_number: m.querySelector('#eoPsira').value.trim() || null, competency_number: m.querySelector('#eoComp').value.trim(),
+        competency_expiry: m.querySelector('#eoExp').value || null, phone_number: phone,
+      };
+      if (isAdmin() && m.querySelector('#eoSite')) row.site_id = m.querySelector('#eoSite').value;
+      const bad = (t) => (m.querySelector('#eoMsg').innerHTML = `<div class="notice err">${t}</div>`);
+      if (!row.full_name || !row.id_number || !row.competency_number) return bad('Name, ID number and competency number are required.');
+      if (phone.length < 10) return bad('Enter a valid WhatsApp number.');
+      busy(e.target, true, 'Saving…');
+      const { error } = await db.from('officers').update(row).eq('id', o.id);
+      busy(e.target, false);
+      if (error) return bad(esc(errText(error)));
+      closeModal(); toast('Officer updated', 'ok'); await loadAll();
+    };
+  }
+
   // ---------------- edit a firearm ----------------
   function editFirearmModal(f) {
     if (!f) return;
@@ -590,6 +629,7 @@
         <div class="field"><label>Calibre</label><input id="efCalibre" value="${esc(f.calibre)}"></div>
         <div class="field"><label>Serial number</label><input id="efSerial" value="${esc(f.serial_number)}"></div>
         <div class="field full"><label>Licence reference</label><input id="efLic" value="${esc(f.licence_reference || '')}"></div>
+        ${isAdmin() ? `<div class="field full"><label>Site / register</label>${locked ? `<input value="${esc(siteName(f.site_id))} — book it in before moving it" disabled>` : `<select id="efSite">${siteOpts(f.site_id)}</select>`}</div>` : ''}
         <div class="field full"><label>Status</label>
           ${locked ? '<input value="Issued — book it in before changing its status" disabled>' : `<select id="efStatus">${opts}</select>`}
         </div>
@@ -603,6 +643,7 @@
         licence_reference: m.querySelector('#efLic').value.trim() || null,
       };
       if (!locked) row.status = m.querySelector('#efStatus').value;
+      if (!locked && isAdmin() && m.querySelector('#efSite')) row.site_id = m.querySelector('#efSite').value;
       if (!row.make || !row.model || !row.calibre || !row.serial_number) return (m.querySelector('#efMsg').innerHTML = '<div class="notice err">Make, model, calibre and serial number are required.</div>');
       busy(e.target, true, 'Saving…');
       const { error } = await db.from('firearms').update(row).eq('id', f.id);
@@ -657,6 +698,7 @@
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]');
       if (!b) return;
+      if (b.dataset.act === 'editofficer') return editOfficerModal(state.officers.find((x) => x.id === b.dataset.id));
       if (b.dataset.act === 'editfirearm') return editFirearmModal(state.firearms.find((x) => x.id === b.dataset.id));
       if (b.dataset.act === 'userToggle') return toggleUser(b.dataset.id);
       const p = state.permits.find((x) => x.id === b.dataset.id);
