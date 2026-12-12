@@ -311,7 +311,7 @@
         <td data-label="Competency no." class="mono">${esc(o.competency_number)}</td>
         <td data-label="Expiry">${esc(D.fmtD(o.competency_expiry))}<br><span class="badge ${c.cls}">${c.txt}</span></td>
         <td data-label="WhatsApp">${esc(D.phoneDisplay(o.phone_number))}</td>
-        <td data-label=""><div class="row-actions"><button class="btn ghost small" data-act="editofficer" data-id="${o.id}">Edit</button></div></td></tr>`;
+        <td data-label="">${isAdmin() ? `<div class="row-actions"><button class="btn ghost small" data-act="editofficer" data-id="${o.id}">Edit</button></div>` : ''}</td></tr>`;
     }).join('') : '<tr><td colspan="6" class="empty">No officers added yet.</td></tr>';
   }
   function renderFirearms() {
@@ -323,7 +323,7 @@
       <td data-label="Serial" class="mono">${esc(f.serial_number)}</td>
       <td data-label="Licence ref.">${esc(f.licence_reference || '—')}</td>
       <td data-label="Status"><span class="badge ${f.status}">${L[f.status] || esc(f.status)}</span></td>
-      <td data-label=""><div class="row-actions"><button class="btn ghost small" data-act="editfirearm" data-id="${f.id}">Edit</button></div></td></tr>`).join('')
+      <td data-label="">${isAdmin() ? `<div class="row-actions"><button class="btn ghost small" data-act="editfirearm" data-id="${f.id}">Edit</button></div>` : ''}</td></tr>`).join('')
       : '<tr><td colspan="6" class="empty">No firearms added yet.</td></tr>';
   }
 
