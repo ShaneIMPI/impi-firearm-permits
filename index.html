@@ -47,6 +47,8 @@
       </div>
     </div>
     <div class="nav-right">
+      <span class="site-badge" id="siteBadge" hidden></span>
+      <label class="scope" id="scopeWrap" hidden><span>Viewing</span><select id="scopeSelect"></select></label>
       <button class="user-pill" id="profileBtn" title="My details" type="button">
         <i class="dot"></i><span class="name" id="issuerLabel">—</span>
       </button>
@@ -68,6 +70,7 @@
       <button class="tab" data-tab="register" type="button">Full register</button>
       <button class="tab" data-tab="officers" type="button">Officers</button>
       <button class="tab" data-tab="firearms" type="button">Firearms</button>
+      <button class="tab" data-tab="sites" type="button" data-admin hidden>Sites &amp; users</button>
     </nav>
 
     <!-- ISSUE -->
@@ -77,9 +80,17 @@
         <p class="card-sub">The permit is saved to the register, then you can send the signed-off PDF docket straight to the officer on WhatsApp.</p>
         <div id="issueMsg"></div>
         <form id="issueForm" autocomplete="off">
+          <div class="field" style="margin-bottom:16px">
+            <label>Issue type</label>
+            <div class="chips mode-chips" id="issueMode">
+              <button type="button" class="chip on" data-mode="officer">Officer on duty</button>
+              <button type="button" class="chip" data-mode="site" data-admin hidden>Book out to site</button>
+            </div>
+            <div class="hint" id="modeHint">The firearm is carried by the named officer.</div>
+          </div>
           <div class="grid2">
             <div class="field">
-              <label for="issueOfficer">Officer</label>
+              <label for="issueOfficer" id="officerLabel">Officer</label>
               <select id="issueOfficer"></select>
               <div class="hint" id="officerHint"></div>
             </div>
@@ -92,22 +103,30 @@
               <label for="issueAmmo">Ammunition issued (rounds)</label>
               <input type="number" id="issueAmmo" value="0" min="0" inputmode="numeric">
             </div>
-            <div class="field">
+            <div class="field" id="locField">
               <label for="issueLocation">Duty location</label>
               <input type="text" id="issueLocation" placeholder="e.g. Springfest — Main Gate">
+            </div>
+            <div class="field" id="destField" hidden>
+              <label for="issueDestSite">Site the firearm is going to</label>
+              <select id="issueDestSite"></select>
+              <div class="hint">Add sites under “Sites &amp; users”.</div>
             </div>
             <div class="field full">
               <label for="issuePurpose">Purpose of possession</label>
               <textarea id="issuePurpose" rows="2" placeholder="e.g. Armed static guard duty for event shift"></textarea>
             </div>
             <div class="field full">
-              <label for="issueValidUntil">Valid until</label>
+              <label for="issueValidUntil" id="validLabel">Valid until</label>
               <input type="datetime-local" id="issueValidUntil" required>
               <div class="chips">
-                <button type="button" class="chip" data-hours="12">+12 hours</button>
-                <button type="button" class="chip" data-hours="24">+24 hours</button>
-                <button type="button" class="chip" data-hours="48">+48 hours</button>
-                <button type="button" class="chip" data-hours="168">+7 days</button>
+                <button type="button" class="chip" data-hours="12" data-for="officer">+12 hours</button>
+                <button type="button" class="chip" data-hours="24" data-for="officer">+24 hours</button>
+                <button type="button" class="chip" data-hours="48" data-for="officer">+48 hours</button>
+                <button type="button" class="chip" data-hours="168" data-for="officer">+7 days</button>
+                <button type="button" class="chip" data-hours="4380" data-for="site" hidden>+6 months</button>
+                <button type="button" class="chip" data-hours="8760" data-for="site" hidden>+12 months</button>
+                <button type="button" class="chip" data-hours="17520" data-for="site" hidden>+24 months</button>
               </div>
             </div>
           </div>
@@ -212,7 +231,54 @@
         <div class="card-title">Firearms on file</div>
         <div class="table-wrap" style="margin-top:10px">
           <table class="rtable" id="firearmsTable">
-            <thead><tr><th>Make / model</th><th>Calibre</th><th>Serial</th><th>Licence ref.</th><th>Status</th></tr></thead>
+            <thead><tr><th>Make / model</th><th>Calibre</th><th>Serial</th><th>Licence ref.</th><th>Status</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <!-- SITES & USERS (administrator only) -->
+    <section class="panel" id="tab-sites" hidden>
+      <div class="card">
+        <div class="card-title">Add a client site</div>
+        <p class="card-sub">Head Office is the main site. Each extra site gets its own register of officers, firearms and permits.</p>
+        <div id="siteMsg"></div>
+        <form id="siteForm" autocomplete="off">
+          <div class="grid2">
+            <div class="field"><label for="siteNameIn">Site name</label><input type="text" id="siteNameIn" placeholder="e.g. Nasonti Mine" required></div>
+            <div class="field"><label for="siteAddrIn">Address / location</label><input type="text" id="siteAddrIn" placeholder="Physical address or GPS"></div>
+          </div>
+          <div class="btn-row"><button class="btn" type="submit">Add site</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-title">Sites</div>
+        <div class="table-wrap" style="margin-top:10px">
+          <table class="rtable" id="sitesTable">
+            <thead><tr><th>Site</th><th>Address</th><th>Firearms held</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Add a user who can issue permits</div>
+        <p class="card-sub">An issuer can only see and work on their own site (choose Head Office for extra Head Office issuers). Administrators see and manage everything.</p>
+        <div id="mgrMsg"></div>
+        <form id="mgrForm" autocomplete="off">
+          <div class="grid2">
+            <div class="field"><label for="mgrName">Full name</label><input type="text" id="mgrName" required></div>
+            <div class="field"><label for="mgrEmail">Login email</label><input type="email" id="mgrEmail" required></div>
+            <div class="field"><label for="mgrAccess">Access</label><select id="mgrAccess"><option value="site_manager">Issuer — one site only</option><option value="admin">Administrator — all sites</option></select></div>
+            <div class="field" id="mgrSiteField"><label for="mgrSite">Site</label><select id="mgrSite"></select></div>
+          </div>
+          <div class="btn-row"><button class="btn" type="submit">Add user</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-title">Users</div>
+        <div class="table-wrap" style="margin-top:10px">
+          <table class="rtable" id="usersTable">
+            <thead><tr><th>Name</th><th>Email</th><th>Access</th><th>Site</th><th>Logged in</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
