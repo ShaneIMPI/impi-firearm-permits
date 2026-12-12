@@ -115,18 +115,19 @@ body{background:var(--bg);color:var(--tx);font-family:Inter,system-ui,sans-serif
     if(st==='active'&&new Date(p.valid_until)<now)st='expired';
     var cls=st==='active'?'valid':st;
     var banner={
-      valid:['PERMIT VALID','Firearm lawfully issued to the officer named below.',ICON.ok],
+      valid:['PERMIT VALID',site?'Firearm lawfully booked out to the site and custodian named below.':'Firearm lawfully issued to the officer named below.',ICON.ok],
       expired:['PERMIT EXPIRED','The validity period has ended. This permit is no longer valid.',ICON.no],
       returned:['FIREARM RETURNED','The firearm has been booked back in. This permit is closed.',ICON.ret],
       revoked:['PERMIT REVOKED','This permit has been withdrawn by the issuer.',ICON.no]
     }[cls];
     var chipTxt={valid:'Valid',expired:'Expired',returned:'Closed',revoked:'Revoked'}[cls];
+    var site=p.issue_type==='site';
     var compExpired=p.competency_expiry&&new Date(p.competency_expiry+'T23:59:59')<now;
     var h='';
     h+='<div class="banner '+cls+'"><div class="ico">'+banner[2]+'</div><div><h1>'+banner[0]+'</h1><p>'+banner[1]+'</p></div></div>';
-    h+='<div class="head"><img src="assets/impi-logo.png" alt="IMPI"><div class="t"><b>FIREARM ISSUE PERMIT</b><span>Firearms Control Act 60 of 2000</span></div></div>';
+    h+='<div class="head"><img src="assets/impi-logo.png" alt="IMPI"><div class="t"><b>'+(site?'FIREARM SITE PERMIT':'FIREARM ISSUE PERMIT')+'</b><span>Firearms Control Act 60 of 2000</span></div></div>';
     h+='<div class="permno"><div><small>Permit number</small><code>'+esc(p.token)+'</code></div><span class="chip '+cls+'">'+chipTxt+'</span></div>';
-    h+='<div class="sec"><h2>Authorised officer</h2>'+
+    h+='<div class="sec"><h2>'+(site?'Responsible person (custodian)':'Authorised officer')+'</h2>'+
       '<div class="kv one"><div><label>Full name</label><span>'+esc(p.officer_name)+'</span></div></div>'+
       '<div class="kv"><div><label>Identity number</label><span class="mono">'+esc(p.id_masked||maskId(p.id_number))+'</span></div><div><label>Competency cert. no.</label><span class="mono">'+esc(p.competency_number)+'</span></div></div>'+
       '<div class="kv"><div><label>Competency expiry</label><span class="'+(compExpired?'red':'')+'">'+esc(fd(p.competency_expiry))+(compExpired?' (expired)':'')+'</span></div><div><label>PSIRA no.</label><span>'+esc(p.psira_number||'—')+'</span></div></div></div>';
@@ -134,10 +135,10 @@ body{background:var(--bg);color:var(--tx);font-family:Inter,system-ui,sans-serif
       '<div class="kv"><div><label>Make &amp; model</label><span>'+esc((p.firearm_make||'')+' '+(p.firearm_model||''))+'</span></div><div><label>Calibre</label><span>'+esc(p.firearm_calibre)+'</span></div></div>'+
       '<div class="kv"><div><label>Serial number</label><span class="mono">'+esc(p.firearm_serial)+'</span></div><div><label>Rounds issued</label><span>'+esc(p.ammunition_qty==null?'—':p.ammunition_qty)+'</span></div></div></div>';
     h+='<div class="sec"><h2>Authorisation</h2>'+
-      '<div class="kv"><div><label>Issued</label><span>'+esc(fdt(p.issued_at))+'</span></div><div><label>Valid until</label><span class="'+(cls==='valid'?'':'red')+'">'+esc(fdt(p.valid_until))+'</span></div></div>'+
-      '<div class="kv one"><div><label>Duty location</label><span>'+esc(p.duty_location||'—')+'</span></div></div>'+
+      '<div class="kv"><div><label>Issued</label><span>'+esc(fdt(p.issued_at))+'</span></div><div><label>'+(site?'Contract end / valid until':'Valid until')+'</label><span class="'+(cls==='valid'?'':'red')+'">'+esc(fdt(p.valid_until))+'</span></div></div>'+
+      (site?'<div class="kv one"><div><label>Site</label><span>'+esc(p.site_name||p.duty_location||'—')+'</span></div></div><div class="kv one"><div><label>Site address</label><span>'+esc(p.site_address||'—')+'</span></div></div>':'<div class="kv one"><div><label>Duty location</label><span>'+esc(p.duty_location||'—')+'</span></div></div>')+
       '<div class="kv one"><div><label>Purpose of possession</label><span>'+esc(p.purpose||'—')+'</span></div></div>'+
-      '<div class="kv"><div><label>Issued by</label><span>'+esc(p.issuer_name||'—')+'</span></div><div><label>Designation</label><span>'+esc(p.issuer_role||'—')+'</span></div></div>'+
+      (p.register_name?'<div class="kv one"><div><label>Register</label><span>'+esc(p.register_name)+'</span></div></div>':'')+'<div class="kv"><div><label>Issued by</label><span>'+esc(p.issuer_name||'—')+'</span></div><div><label>Designation</label><span>'+esc(p.issuer_role||'—')+'</span></div></div>'+
       (p.returned_at?'<div class="kv one"><div><label>Booked in</label><span>'+esc(fdt(p.returned_at))+'</span></div></div>':'')+'</div>';
     h+='<div class="live"><i class="dot'+(cls==='valid'?'':' off')+'"></i><span id="liveTxt"></span></div>';
     h+='<div class="foot"><b>For SAPS / Metro Police:</b> this record is read live from the IMPI Protection Agency permit register. The officer must also produce the <b>original firearm competency certificate</b> and identity document. The identity number is partly hidden to protect personal information.</div>';
@@ -168,7 +169,7 @@ body{background:var(--bg);color:var(--tx);font-family:Inter,system-ui,sans-serif
         officer_name:d.officer&&d.officer.full_name,id_masked:maskId(d.officer&&d.officer.id_number),
         competency_number:d.officer&&d.officer.competency_number,competency_expiry:d.officer&&d.officer.competency_expiry,psira_number:d.officer&&d.officer.psira_number,
         firearm_make:d.firearm&&d.firearm.make,firearm_model:d.firearm&&d.firearm.model,firearm_calibre:d.firearm&&d.firearm.calibre,firearm_serial:d.firearm&&d.firearm.serial_number,
-        ammunition_qty:d.ammunition_qty,duty_location:d.duty_location,purpose:d.purpose,
+        ammunition_qty:d.ammunition_qty,duty_location:d.duty_location,issue_type:d.issue_type,site_name:d.site_name,site_address:d.site_address,purpose:d.purpose,
         issuer_name:d.issuer&&d.issuer.full_name,issuer_role:d.issuer&&d.issuer.role});
     }catch(e){state('notfound','CANNOT VERIFY','The register could not be reached. Check your connection and try again.')}
   }

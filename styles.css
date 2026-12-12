@@ -268,3 +268,13 @@ tr.row-bad td { background: rgba(212,43,43,0.06); }
 .muted-p { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin: 6px 0 14px; }
 .muted { color: var(--muted); font-size: 12px; }
 .row-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+
+.chip.on { background: var(--red); border-color: var(--red); color: #fff; }
+.mode-chips .chip { padding: 9px 18px; font-size: 12px; }
+.badge.site { background: rgba(245,200,0,.14); color: var(--yellow); }
+[hidden] { display: none !important; }
+
+.site-badge { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--yellow); border: 1px solid rgba(245,200,0,.35); border-radius: 99px; padding: 6px 12px; }
+.scope { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; font-weight: 600; }
+.scope select { width: auto; padding: 7px 10px; font-size: 13px; }
+@media (max-width: 760px) { .nav { flex-wrap: wrap; gap: 8px; } .nav-right { flex-wrap: wrap; } }

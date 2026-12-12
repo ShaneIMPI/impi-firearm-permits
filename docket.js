@@ -117,6 +117,7 @@
       subject: 'Firearm issue permit', author: CO.name, creator: CO.name,
     });
     const o = d.officer || {}, f = d.firearm || {}, i = d.issuer || {};
+    const site = d.issue_type === 'site';
 
     // ----- letterhead -----
     try {
@@ -137,10 +138,10 @@
 
     // ----- title -----
     doc.setFont('helvetica', 'bold'); doc.setFontSize(21); doc.setTextColor(...C.dark);
-    doc.text('FIREARM ISSUE PERMIT', M, 51);
+    doc.text(site ? 'FIREARM SITE PERMIT' : 'FIREARM ISSUE PERMIT', M, 51);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...C.grey);
     doc.text(
-      doc.splitTextToSize('Issued under the Firearms Control Act 60 of 2000. Valid only for the officer, firearm and period stated below.', 112),
+      doc.splitTextToSize(site ? 'Issued under the Firearms Control Act 60 of 2000. Firearm booked out to the site and custodian named below, for the period stated.' : 'Issued under the Firearms Control Act 60 of 2000. Valid only for the officer, firearm and period stated below.', 112),
       M, 56
     );
     doc.setFillColor(...C.soft); doc.setDrawColor(...C.line); doc.setLineWidth(0.3);
@@ -152,7 +153,7 @@
 
     // ----- 1. officer -----
     let y = 66;
-    y = sectionBar(doc, '1.  Authorised officer', y);
+    y = sectionBar(doc, site ? '1.  Responsible person (custodian)' : '1.  Authorised officer', y);
     y = row2(doc, y, { l: 'Full name', v: o.full_name }, { l: 'Identity number', v: o.id_number, mono: true });
     y = row2(doc, y, { l: 'Firearm competency certificate no.', v: o.competency_number, mono: true }, { l: 'Competency expiry date', v: fmtD(o.competency_expiry) });
     y = row2(doc, y, { l: 'PSIRA registration no.', v: o.psira_number || '—' }, { l: 'Contact number', v: phoneDisplay(o.phone_number) });
@@ -162,13 +163,14 @@
     y = sectionBar(doc, '2.  Firearm & ammunition', y);
     y = row2(doc, y, { l: 'Make & model', v: `${f.make || ''} ${f.model || ''}`.trim() }, { l: 'Calibre', v: f.calibre });
     y = row2(doc, y, { l: 'Serial number', v: f.serial_number, mono: true }, { l: 'Firearm licence reference', v: f.licence_reference || '—' });
-    y = row2(doc, y, { l: 'Ammunition issued (rounds)', v: String(d.ammo ?? 0) }, { l: 'Duty location', v: d.location || '—' });
+    y = row2(doc, y, { l: 'Ammunition issued (rounds)', v: String(d.ammo ?? 0) }, { l: site ? 'Site' : 'Duty location', v: (site ? d.site_name : d.location) || '—' });
+    if (site) y = rowFull(doc, y, { l: 'Site address / location', v: d.site_address || '—', maxLines: 1 });
     y += 3.5;
 
     // ----- 3. authorisation -----
-    y = sectionBar(doc, '3.  Authorisation', y);
-    y = row2(doc, y, { l: 'Issued', v: fmtDT(d.issued_at) }, { l: 'Valid until', v: fmtDT(d.valid_until), color: C.red });
-    y = rowFull(doc, y, { l: 'Purpose of possession', v: d.purpose || '—', maxLines: 2 });
+    y = sectionBar(doc, site ? '3.  Authorisation — booked out to site' : '3.  Authorisation', y);
+    y = row2(doc, y, { l: 'Issued', v: fmtDT(d.issued_at) }, { l: site ? 'Contract end / valid until' : 'Valid until', v: fmtDT(d.valid_until), color: C.red });
+    y = rowFull(doc, y, { l: site ? 'Purpose / operational use at site' : 'Purpose of possession', v: d.purpose || '—', maxLines: site ? 1 : 2 });
     y = row2(doc, y,
       { l: 'Issued by', v: i.full_name },
       { l: 'Designation / ID no.', v: `${i.role || 'Authorised issuer'}${i.id_number ? '  ·  ' + i.id_number : ''}` });
@@ -177,16 +179,16 @@
     y += 4.5;
     const bandTop = y;
     doc.setFont('helvetica', 'bold'); doc.setFontSize(7.4); doc.setTextColor(...C.dark);
-    doc.text('ACKNOWLEDGEMENT BY OFFICER', M, y + 2.5, { charSpace: 0.35 });
+    doc.text(site ? 'ACKNOWLEDGEMENT BY CUSTODIAN' : 'ACKNOWLEDGEMENT BY OFFICER', M, y + 2.5, { charSpace: 0.35 });
     doc.setFont('helvetica', 'normal'); doc.setFontSize(7.6); doc.setTextColor(...C.grey);
     doc.text(doc.splitTextToSize(
-      'I acknowledge receipt of the firearm and ammunition described above. While on duty I will carry this permit, my original firearm competency certificate and my identity document, use the firearm only for the stated purpose, and return it with all unused ammunition when I am booked in.',
+      site ? 'I acknowledge receipt of the firearm and ammunition described above as the responsible person at the site. I will keep it in a locked safe or strongroom when not in use, allow only competent, authorised persons to handle it, record all issues in the site firearm register, keep this permit at the site, and return the firearm with all unused ammunition when it is booked in.' : 'I acknowledge receipt of the firearm and ammunition described above. While on duty I will carry this permit, my original firearm competency certificate and my identity document, use the firearm only for the stated purpose, and return it with all unused ammunition when I am booked in.',
       124), M, y + 7);
     const sy = y + 29;
     doc.setDrawColor(...C.dark); doc.setLineWidth(0.3);
     doc.line(M, sy, M + 58, sy); doc.line(M + 66, sy, M + 124, sy);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(6.8); doc.setTextColor(...C.grey);
-    doc.text('Officer signature & date', M, sy + 3.6);
+    doc.text(site ? 'Custodian signature & date' : 'Officer signature & date', M, sy + 3.6);
     doc.text('Issuing person signature & date', M + 66, sy + 3.6);
 
     try {
@@ -220,11 +222,11 @@
     hline(doc, y + 13);
 
     // ----- footer -----
-    const fy = 277;
+    const fy = site ? 281 : 277;
     doc.setDrawColor(...C.gold); doc.setLineWidth(0.4); doc.line(M, fy - 3, W - M, fy - 3);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(6.6); doc.setTextColor(...C.grey);
     doc.text(doc.splitTextToSize(
-      "This permit is valid only for the named officer, firearm and period stated. It does not replace the officer's original firearm competency certificate, which must be carried at all times while on duty.",
+      "This permit is valid only for the named person, firearm, site and period stated. It does not replace the original firearm competency certificate, which must be available whenever the firearm is handled.",
       W - 2 * M), M, fy);
     doc.text(`Verify authenticity: ${d.verifyUrl}`, M, fy + 6);
     doc.text(`Directors: ${CO.directors}   ·   Generated ${fmtDT(new Date())} (SAST)`, M, fy + 9.2);
