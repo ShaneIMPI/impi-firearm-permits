@@ -538,7 +538,7 @@
       <td data-label="Access">${u.active === false ? '<span class="badge revoked">Access removed</span>' : u.access_level === 'admin' ? '<span class="badge ok">Administrator</span>' : '<span class="badge site">Issuer</span>'}</td>
       <td data-label="Site">${esc(siteOf(u.site_id))}</td>
       <td data-label="Logged in">${u.auth_user_id ? 'Yes' : '<span class="muted">Not yet</span>'}</td>
-      <td data-label="">${u.id === state.issuer.id ? '' : `<div class="row-actions"><button class="btn ghost small" data-act="userToggle" data-id="${u.id}">${u.active === false ? 'Restore access' : 'Remove access'}</button></div>`}</td></tr>`).join('');
+      <td data-label="">${u.id === state.issuer.id ? '' : `<div class="row-actions"><button class="btn ghost small" data-act="userEdit" data-id="${u.id}">Edit</button><button class="btn ghost small" data-act="userToggle" data-id="${u.id}">${u.active === false ? 'Restore' : 'Remove access'}</button><button class="btn ghost small" data-act="userDelete" data-id="${u.id}">Delete</button></div>`}</td></tr>`).join('');
   }
   async function addSite(ev) {
     ev.preventDefault(); notice('siteMsg', '');
@@ -569,9 +569,48 @@
     if (!u || u.id === state.issuer.id) return;
     const next = u.active === false;
     if (!next && !confirm(`Remove ${u.full_name}'s access? They will no longer be able to log in to the permit register.`)) return;
-    const { error } = await db.from('issuers').update({ active: next }).eq('id', id);
+    const { error } = await db.rpc('admin_update_user', { p_id: id, p_full_name: u.full_name, p_email: u.email, p_access: u.access_level, p_site: u.site_id, p_active: next });
     if (error) return toast(errText(error), 'err');
     toast(next ? 'Access restored' : 'Access removed', 'ok'); await loadAll();
+  }
+
+  async function deleteUser(id) {
+    const u = state.users.find((x) => x.id === id);
+    if (!u || u.id === state.issuer.id) return;
+    if (!confirm(`Delete ${u.full_name} completely? This cannot be undone. (If they have already issued permits, use "Remove access" instead.)`)) return;
+    const { error } = await db.rpc('admin_delete_user', { p_id: id });
+    if (error) return toast(errText(error), 'err');
+    toast('User deleted', 'ok'); await loadAll();
+  }
+
+  function editUserModal(u) {
+    if (!u) return;
+    const siteSel = state.sites.filter((x) => x.active !== false || x.id === u.site_id)
+      .map((x) => `<option value="${x.id}" ${x.id === u.site_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+    const m = modal(`
+      <h3>Edit user</h3>
+      <p class="muted-p">Correct the name, email or access. If you change the email, create a new login for it in Supabase (Authentication, Users, Add user, Auto Confirm) — the person then logs in with the new email.</p>
+      <div id="euMsg"></div>
+      <div class="grid2">
+        <div class="field"><label>Full name</label><input id="euName" value="${esc(u.full_name)}"></div>
+        <div class="field"><label>Login email</label><input type="email" id="euEmail" value="${esc(u.email || '')}"></div>
+        <div class="field"><label>Access</label><select id="euAccess"><option value="site_manager" ${u.access_level !== 'admin' ? 'selected' : ''}>Issuer — one site only</option><option value="admin" ${u.access_level === 'admin' ? 'selected' : ''}>Administrator — all sites</option></select></div>
+        <div class="field" id="euSiteField"><label>Site</label><select id="euSite">${siteSel}</select></div>
+      </div>
+      <div class="btn-row"><button class="btn" id="euSave">Save changes</button><button class="btn ghost" id="euCancel">Cancel</button></div>`);
+    const sync = () => (m.querySelector('#euSiteField').hidden = m.querySelector('#euAccess').value === 'admin');
+    m.querySelector('#euAccess').addEventListener('change', sync); sync();
+    m.querySelector('#euCancel').onclick = closeModal;
+    m.querySelector('#euSave').onclick = async (e) => {
+      const admin = m.querySelector('#euAccess').value === 'admin';
+      const name = m.querySelector('#euName').value.trim(), email = m.querySelector('#euEmail').value.trim().toLowerCase();
+      if (!name || !email) return (m.querySelector('#euMsg').innerHTML = '<div class="notice err">Name and email are required.</div>');
+      busy(e.target, true, 'Saving…');
+      const { error } = await db.rpc('admin_update_user', { p_id: u.id, p_full_name: name, p_email: email, p_access: admin ? 'admin' : 'site_manager', p_site: admin ? null : m.querySelector('#euSite').value, p_active: u.active !== false });
+      busy(e.target, false);
+      if (error) return (m.querySelector('#euMsg').innerHTML = `<div class="notice err">${esc(errText(error))}</div>`);
+      closeModal(); toast('User updated', 'ok'); await loadAll();
+    };
   }
 
   const siteOpts = (cur) => state.sites.filter((x) => x.active !== false || x.id === cur)
@@ -701,6 +740,8 @@
       if (b.dataset.act === 'editofficer') return editOfficerModal(state.officers.find((x) => x.id === b.dataset.id));
       if (b.dataset.act === 'editfirearm') return editFirearmModal(state.firearms.find((x) => x.id === b.dataset.id));
       if (b.dataset.act === 'userToggle') return toggleUser(b.dataset.id);
+      if (b.dataset.act === 'userEdit') return editUserModal(state.users.find((x) => x.id === b.dataset.id));
+      if (b.dataset.act === 'userDelete') return deleteUser(b.dataset.id);
       const p = state.permits.find((x) => x.id === b.dataset.id);
       if (!p) return;
       if (b.dataset.act === 'bookin') bookInModal(p);
