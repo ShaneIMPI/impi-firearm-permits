@@ -12,7 +12,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   let issueMode = 'officer';
-  const state = { user: null, issuer: null, sites: [], officers: [], firearms: [], permits: [], users: [] };
+  const state = { people: [], user: null, issuer: null, sites: [], officers: [], firearms: [], permits: [], users: [] };
   const isAdmin = () => !!state.issuer && state.issuer.access_level === 'admin';
   const hoSite = () => state.sites.find((x) => x.is_head_office);
   const hoId = () => (hoSite() ? hoSite().id : null);
@@ -125,22 +125,49 @@
   async function doLogout() { await db.auth.signOut(); showLogin(); }
 
   async function loadIssuer() {
-    const get = () => db.from('issuers').select('*').eq('auth_user_id', state.user.id).eq('active', true).maybeSingle();
+    const get = () => db.from('issuers').select('*').eq('auth_user_id', state.user.id).eq('active', true).order('full_name');
     let r = await get();
     if (r.error) throw r.error;
-    if (!r.data) { await db.rpc('claim_issuer'); r = await get(); }   // first login: link the login to the issuer record by email
-    if (!r.data) {
+    if (!r.data || !r.data.length) { await db.rpc('claim_issuer'); r = await get(); }   // first login: link the login to the issuer record(s) by email
+    if (!r.data || !r.data.length) {
       await db.auth.signOut(); showLogin();
       notice('loginMsg', 'This login has not been set up for the permit register. Please contact the administrator.');
       return false;
     }
-    state.issuer = r.data;
+    state.people = r.data;
+    let me = r.data[0];
+    if (r.data.length > 1) {   // one shared login, several people: ask who is issuing
+      me = await pickPerson(r.data);
+      if (!me) { await db.auth.signOut(); showLogin(); return false; }
+    }
+    state.issuer = me;
+    $('switchBtn').hidden = r.data.length < 2;
+    r = { data: me };
     const sr = await db.from('sites').select('*').order('name');
     state.sites = sr.data || [];
     $('issuerLabel').textContent = r.data.full_name;
     setupRoleUi();
     if (!r.data.id_number) profileModal(true);
     return true;
+  }
+  function pickPerson(people) {
+    return new Promise((resolve) => {
+      const m = modal(`
+        <h3>Who is issuing?</h3>
+        <p class="muted-p">This login is shared. Choose your name — every permit you issue will carry your name and ID number.</p>
+        <div class="people-list">${people.map((p) => `<button class="btn ghost person-btn" type="button" data-pid="${p.id}">${esc(p.full_name)}<span class="muted"> &middot; ${esc(p.role || '')}</span></button>`).join('')}</div>
+        <div class="btn-row"><button class="btn ghost small" id="pkCancel" type="button">Cancel</button></div>`, { sticky: true });
+      m.querySelectorAll('[data-pid]').forEach((b) => (b.onclick = () => { closeModal(); resolve(people.find((p) => p.id === b.dataset.pid)); }));
+      m.querySelector('#pkCancel').onclick = () => { closeModal(); resolve(null); };
+    });
+  }
+  async function switchPerson() {
+    const me = await pickPerson(state.people);
+    if (!me) return;
+    state.issuer = me;
+    $('issuerLabel').textContent = me.full_name;
+    if (!me.id_number) profileModal(true);
+    toast(`Now issuing as ${me.full_name}`, 'ok');
   }
   function setupRoleUi() {
     const admin = isAdmin();
@@ -553,13 +580,18 @@
     const email = $('mgrEmail').value.trim().toLowerCase();
     const admin = $('mgrAccess').value === 'admin';
     if (!admin && !$('mgrSite').value) return notice('mgrMsg', 'Choose a site.');
-    if (state.users.some((u) => (u.email || '').toLowerCase() === email)) return notice('mgrMsg', 'A user with that email already exists. Use "Restore access" in the list below if they were removed.');
+    // an email that is already in use is a SHARED login: the new person gets the same access and site as the others on it
+    const same = state.users.filter((u) => (u.email || '').toLowerCase() === email);
+    const base = same[0];
+    const lvl = base ? base.access_level : (admin ? 'admin' : 'site_manager');
+    const siteId = base ? base.site_id : (admin ? null : $('mgrSite').value);
     const { error } = await db.from('issuers').insert({
-      full_name: $('mgrName').value.trim(), email, role: admin ? 'Administrator' : 'Authorised Issuer',
-      access_level: admin ? 'admin' : 'site_manager', site_id: admin ? null : $('mgrSite').value, active: true,
+      full_name: $('mgrName').value.trim(), email, role: lvl === 'admin' ? 'Administrator' : 'Authorised Issuer',
+      access_level: lvl, site_id: siteId, active: true, auth_user_id: base ? base.auth_user_id : null,
     });
     if (error) return notice('mgrMsg', esc(errText(error)));
     $('mgrForm').reset();
+    if (base) { notice('mgrMsg', `Saved. <b>${esc(email)}</b> is already a login, so <b>no new Supabase login is needed</b>. This person now appears in the &ldquo;Who is issuing?&rdquo; list when anyone logs in with that email, with the same access and site (${esc(lvl === 'admin' ? 'all sites' : siteName(siteId))}).`, 'ok'); await loadAll(); return; }
     notice('mgrMsg', `Saved. <b>Last step:</b> create their login in Supabase &rarr; Authentication &rarr; Users &rarr; Add user &rarr; Create new user. Use <b>${esc(email)}</b>, set a password, and tick <b>Auto Confirm User</b>. Give them the password; they can log in straight away.`, 'ok');
     await loadAll();
   }
@@ -717,6 +749,7 @@
     $('loginForm').addEventListener('submit', doLogin);
     $('logoutBtn').addEventListener('click', doLogout);
     $('profileBtn').addEventListener('click', () => profileModal(false));
+    $('switchBtn').addEventListener('click', switchPerson);
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)));
     $('issueForm').addEventListener('submit', issuePermit);
     $('issueOfficer').addEventListener('change', hints);
